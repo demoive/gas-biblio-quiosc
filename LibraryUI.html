@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      body { font-family: Arial, sans-serif; padding: 10px; }
+      select, button { width: 100%; margin-top: 10px; padding: 5px; }
+      #message { margin-top: 15px; }
+    </style>
+  </head>
+  <body>
+    <h2>Library Checkout</h2>
+
+    <label for="bookSearch">Search Books:</label>
+    <input type="text" id="bookSearch" oninput="filterBooks()" placeholder="Type to filter...">
+
+    <label for="userSelect">User:</label>
+    <select id="userSelect"></select>
+
+    <label for="bookSelect">Book:</label>
+    <select id="bookSelect"></select>
+
+    <button onclick="checkout()">Checkout Book</button>
+    <button onclick="returnBook()">Return Book</button>
+
+    <div id="message"></div>
+
+    <script>
+      function showMessage(msg, success=true) {
+        const div = document.getElementById('message');
+        div.textContent = msg;
+        div.style.color = success ? 'green' : 'red';
+      }
+
+      function loadData() {
+        google.script.run.withSuccessHandler(users => {
+          const userSelect = document.getElementById("userSelect");
+          users.forEach(u => {
+            const option = document.createElement("option");
+            option.value = u.UserID;
+            option.text = u.Name;
+            userSelect.add(option);
+          });
+        }).getUsers();
+
+        google.script.run.withSuccessHandler(books => {
+          const bookSelect = document.getElementById("bookSelect");
+          books.forEach(b => {
+            const option = document.createElement("option");
+            option.value = b.BookID;
+            option.text = `${b.Title} (${b.Status})`;
+            bookSelect.add(option);
+          });
+        }).getBooks();
+      }
+
+      function checkout() {
+        const userId = document.getElementById("userSelect").value;
+        const bookId = document.getElementById("bookSelect").value;
+        google.script.run.withSuccessHandler(res => {
+          showMessage(res.message, res.success);
+          loadData(); // refresh book statuses
+        }).checkoutBook(bookId, userId);
+      }
+
+      function returnBook() {
+        const userId = document.getElementById("userSelect").value;
+        const bookId = document.getElementById("bookSelect").value;
+        google.script.run.withSuccessHandler(res => {
+          showMessage(res.message, res.success);
+          loadData(); // refresh book statuses
+        }).returnBook(bookId, userId);
+      }
+
+      loadData();
+    </script>
+  </body>
+</html>
