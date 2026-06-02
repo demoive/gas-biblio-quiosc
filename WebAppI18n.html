@@ -1,0 +1,214 @@
+<script>
+const TRANSLATIONS = {
+  en: {
+    'home.heroLine1':       'Read a book.',
+    'home.heroLine2':       'Make today amazing.',
+    'home.findBookPh':      'Search by title or author…',
+    'home.findYouPh':       'Find your name…',
+    'home.noReaders':       'No readers match that yet.',
+    'home.noReadersHelp':   'Try a different spelling, or ask {librarian}!',
+    'home.noBooks':         'No books match that search.',
+    'home.resultsCount':    '{n} results',
+    'home.resultsCapped':   'top {shown} of {total}',
+
+    'book.noCover':         'NO COVER',
+    'book.by':              'by {author}',
+    'book.checking':        'Checking availability…',
+    'book.available':       'Available now',
+    'book.notAvailable':    'Not available right now',
+    'book.checkout':        'Check out this book',
+    'book.timesRead':       'Times read',
+    'book.back':            'Back to search',
+
+    'pick.back':            'Back to book',
+    'pick.checkingOut':     'Checking out',
+    'pick.whose':           "Who's checking it out?",
+
+    'auth.cancel':          'Close',
+    'auth.hi':              'Hi, {name}!',
+    'auth.promptCheckout':  'Tap your 3 secret emojis to check out this book',
+    'auth.promptView':      'Do you remember your pin?',
+    'auth.clear':           'Clear',
+    'auth.verifying':       'Checking…',
+    'auth.error':           "Oops! Those aren't right. Try again!",
+
+    'user.signingOutPrefix':'Leaving in',
+    'user.allDone':         'All done!',
+    'user.bannerTitle':     'Checked out: {title}',
+    'user.bannerSub':       "Take it home and read! It's yours until you bring it back.",
+    'user.zeroBooks':       'No books checked out right now!',
+    'user.oneBook':         'You have 1 book checked out.',
+    'user.manyBooks':       'You have {n} books checked out.',
+    'user.outToday':        'Checked out today',
+    'user.outOneDay':       'Checked out 1 day ago',
+    'user.outDays':         'Checked out {n} days ago',
+    'user.checkoutError':   'Could not complete checkout. Please ask {librarian}.',
+    'user.return':          'Return',
+    'user.returning':       'Returning…',
+
+    'pill.available':       'Available',
+    'pill.outSince':        'Out since {date}',
+
+    'loading.text':         'Loading library catalog…',
+    'loading.error':        'Could not load catalog. Check your connection.',
+    'loading.retry':        'Retry',
+
+    'footer.myCheckouts':     'My checkouts',
+    'footer.selectGrade':     'What year are you in?',
+    'footer.selectLine':      'Which class?',
+    'footer.selectStudent':   'Who are you?',
+    'footer.loadingStudents':  'Loading students…',
+    'footer.loadingCheckouts': 'Loading your books…',
+    'footer.noStudents':       'No students registered for this class.',
+    'footer.viewAccount':      'My books',
+  },
+  es: {
+    'home.heroLine1':       'Lee un libro.',
+    'home.heroLine2':       'Haz que hoy sea genial.',
+    'home.findBookPh':      'Busca por título o autor…',
+    'home.findYouPh':       'Encuentra tu nombre…',
+    'home.noReaders':       'Ningún lector coincide todavía.',
+    'home.noReadersHelp':   'Prueba otra ortografía, o ¡pregúntale a {librarian}!',
+    'home.noBooks':         'No hay libros con esa búsqueda.',
+    'home.resultsCount':    '{n} resultados',
+    'home.resultsCapped':   'top {shown} de {total}',
+
+    'book.noCover':         'SIN PORTADA',
+    'book.by':              'de {author}',
+    'book.checking':        'Comprobando disponibilidad…',
+    'book.available':       'Disponible ahora',
+    'book.notAvailable':    'No disponible ahora mismo',
+    'book.checkout':        'Llévate este libro',
+    'book.timesRead':       'Veces leído',
+    'book.back':            'Volver a la búsqueda',
+
+    'pick.back':            'Volver al libro',
+    'pick.checkingOut':     'Llevándote',
+    'pick.whose':           '¿Quién se lo lleva?',
+
+    'auth.cancel':          'Cerrar',
+    'auth.hi':              '¡Hola, {name}!',
+    'auth.promptCheckout':  'Toca tus 3 emojis secretos para llevarte este libro',
+    'auth.promptView':      '¿Recuerdas tu pin?',
+    'auth.clear':           'Borrar',
+    'auth.verifying':       'Verificando…',
+    'auth.error':           '¡Uy! Eso no es correcto. ¡Inténtalo otra vez!',
+
+    'user.signingOutPrefix':'Saliendo en',
+    'user.allDone':         '¡Listo!',
+    'user.bannerTitle':     'Te llevas: {title}',
+    'user.bannerSub':       '¡Llévatelo a casa y léelo! Es tuyo hasta que lo devuelvas.',
+    'user.zeroBooks':       '¡Ahora mismo no tienes ningún libro prestado!',
+    'user.oneBook':         'Tienes 1 libro prestado.',
+    'user.manyBooks':       'Tienes {n} libros prestados.',
+    'user.outToday':        'Prestado hoy',
+    'user.outOneDay':       'Prestado hace 1 día',
+    'user.outDays':         'Prestado hace {n} días',
+    'user.checkoutError':   'No se pudo completar el préstamo. Consulta a {librarian}.',
+    'user.return':          'Devolver',
+    'user.returning':       'Devolviendo…',
+
+    'pill.available':       'Disponible',
+    'pill.outSince':        'Prestado desde {date}',
+
+    'loading.text':         'Cargando catálogo de la biblioteca…',
+    'loading.error':        'No se pudo cargar el catálogo. Comprueba la conexión.',
+    'loading.retry':        'Reintentar',
+
+    'footer.myCheckouts':     'Mis libros prestados',
+    'footer.selectGrade':     '¿En qué curso estás?',
+    'footer.selectLine':      '¿Cuál es tu clase?',
+    'footer.selectStudent':   '¿Quién eres?',
+    'footer.loadingStudents':  'Cargando alumnos…',
+    'footer.loadingCheckouts': 'Cargando tus libros…',
+    'footer.noStudents':       'No hay alumnos registrados en esta clase.',
+    'footer.viewAccount':      'Mis libros',
+  },
+  ca: {
+    'home.heroLine1':       'Llegeix un llibre.',
+    'home.heroLine2':       'Fes que avui sigui genial.',
+    'home.findBookPh':      'Cerca per títol o autor…',
+    'home.findYouPh':       'Troba el teu nom…',
+    'home.noReaders':       'Cap lector coincideix encara.',
+    'home.noReadersHelp':   "Prova una altra ortografia, o pregunta-li a la {librarian}!",
+    'home.noBooks':         'Cap llibre coincideix amb la cerca.',
+    'home.resultsCount':    '{n} resultats',
+    'home.resultsCapped':   'top {shown} de {total}',
+
+    'book.noCover':         'SENSE PORTADA',
+    'book.by':              'de {author}',
+    'book.checking':        'Comprovant disponibilitat…',
+    'book.available':       'Disponible ara',
+    'book.notAvailable':    'No disponible ara mateix',
+    'book.checkout':        "Emporta't aquest llibre",
+    'book.timesRead':       'Vegades llegit',
+    'book.back':            'Tornar a la cerca',
+
+    'pick.back':            'Tornar al llibre',
+    'pick.checkingOut':     "Emportant-te",
+    'pick.whose':           "Qui se l'emporta?",
+
+    'auth.cancel':          'Tancar',
+    'auth.hi':              'Hola, {name}!',
+    'auth.promptCheckout':  "Toca els teus 3 emojis secrets per emportar-te aquest llibre",
+    'auth.promptView':      'Recordes el teu pin?',
+    'auth.clear':           'Esborrar',
+    'auth.verifying':       'Comprovant…',
+    'auth.error':           "Ui! Això no és correcte. Torna-ho a intentar!",
+
+    'user.signingOutPrefix':'Sortint en',
+    'user.allDone':         'Ja està!',
+    'user.bannerTitle':     "T'emportes: {title}",
+    'user.bannerSub':       "Emporta-te'l a casa i llegeix-lo! És teu fins que el tornis.",
+    'user.zeroBooks':       'Ara mateix no tens cap llibre prestat!',
+    'user.oneBook':         'Tens 1 llibre prestat.',
+    'user.manyBooks':       'Tens {n} llibres prestats.',
+    'user.outToday':        'Prestat avui',
+    'user.outOneDay':       'Prestat fa 1 dia',
+    'user.outDays':         'Prestat fa {n} dies',
+    'user.checkoutError':   'No s\'ha pogut completar el préstec. Consulta a la {librarian}.',
+    'user.return':          'Tornar',
+    'user.returning':       'Tornant…',
+
+    'pill.available':       'Disponible',
+    'pill.outSince':        'Prestat des del {date}',
+
+    'loading.text':         'Carregant el catàleg de la biblioteca…',
+    'loading.error':        "No s'ha pogut carregar el catàleg. Comprova la connexió.",
+    'loading.retry':        'Reintenta',
+
+    'footer.myCheckouts':     'Els meus préstecs',
+    'footer.selectGrade':     'Quin curs ets?',
+    'footer.selectLine':      'Quina classe?',
+    'footer.selectStudent':   'Qui ets?',
+    'footer.loadingStudents':  'Carregant alumnes…',
+    'footer.loadingCheckouts': 'Carregant els teus llibres…',
+    'footer.noStudents':       'No hi ha alumnes registrats en aquesta classe.',
+    'footer.viewAccount':      'Els meus llibres',
+  },
+};
+
+// Map 2-letter lang codes to BCP-47 locale strings for date formatting.
+const _BCP47_ = { en: 'en-US', es: 'es-ES', ca: 'ca-ES' };
+const LOCALES  = Object.fromEntries(
+  (window.KIOSK_CONFIG?.LOCALES || ['en', 'es', 'ca']).map(l => [l, _BCP47_[l] || l])
+);
+
+const DEFAULT_LANG = (window.KIOSK_CONFIG?.LOCALES?.[0]) || 'en';
+
+/**
+ * Returns a translation function for the given language.
+ * Falls back to DEFAULT_LANG, then 'en', then the raw key if no translation exists.
+ * Supports {param} interpolation via the optional params object.
+ * @param {string} lang  BCP 47 language code, e.g. 'ca'
+ * @returns {(key: string, params?: object) => string}
+ */
+function makeT(lang) {
+  const dict = TRANSLATIONS[lang] || TRANSLATIONS[DEFAULT_LANG] || TRANSLATIONS.en;
+  return (key, params) => {
+    let s = dict[key] ?? TRANSLATIONS.en[key] ?? key;
+    if (params) for (const k of Object.keys(params)) s = s.split('{' + k + '}').join(String(params[k]));
+    return s;
+  };
+}
+</script>

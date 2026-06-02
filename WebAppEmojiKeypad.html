@@ -1,0 +1,47 @@
+<script>
+// Pool size must equal CONFIG.KIOSK_EMOJI_COLS × CONFIG.KIOSK_EMOJI_ROWS so every
+// emoji in a student's PIN is always visible on the grid.
+// To use a larger pool (showing a subset per session), extend the API to return
+// each student's PIN emojis and pass them as requiredEmojis to buildEmojiGrid.
+
+const EMOJI_POOL = [
+  // Animals
+  '🐶','🐱','🐻','🐼','🐸','🐢','🦋','🐧','🦊','🦖','🐙','🦄',
+  // Food
+  '🍕','🍔','🍩','🍪','🍭','🍓','🍎','🍊','🌽','🍦',
+  // Plants & Nature
+  '🌸','🌻','🌵','🌴','🍀','🌺','🌈','🪷',
+  // Space & World
+  '🚀','🪐','⭐','🌙','🌍','💫',
+  // Weather
+  '☀️','⛈️','❄️','🌊',
+  // Sports, Games & Fun
+  '⚽','🏀','🎾','🎯','🎱','🏓','🎨','🎈',
+];
+
+/**
+ * Returns a randomly shuffled grid of (cols × rows) emojis drawn from EMOJI_POOL.
+ * Any emojis in requiredEmojis that exist in the pool are guaranteed to appear,
+ * so a student's PIN emojis are always reachable on the auth keypad.
+ */
+function buildEmojiGrid(cols, rows, requiredEmojis) {
+  const slots    = cols * rows;
+  const required = (requiredEmojis || []).filter(e => EMOJI_POOL.includes(e));
+  const rest     = EMOJI_POOL.filter(e => !required.includes(e));
+
+  // Fisher-Yates shuffle of the remaining pool
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+
+  // Guaranteed emojis first, then random fill; final shuffle so they aren't clustered
+  const grid = [...required, ...rest].slice(0, slots);
+  for (let i = grid.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [grid[i], grid[j]] = [grid[j], grid[i]];
+  }
+
+  return grid;
+}
+</script>

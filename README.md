@@ -2,82 +2,6 @@
 
 Google Apps Script web app that lets children check library books in and out from a tablet kiosk, while the librarian continues to manage everything in the same Google Sheet.
 
-## Architecture
-
-```
-ePergam (Generalitat) ──→ Drive (XLS file) ──→ ?action=catalog ──→ tablet IndexedDB
-                                                                         ↓
-tablet kiosk (WebAppMain.html) ─────────────── ?action=checkout/return ──→ transaccions sheet
-                                               ?action=students&q= ──→ estudiants sheet
-```
-
-- **No `catàleg` sheet.** The Drive XLS is the catalog source of truth. The `?action=catalog` endpoint parses it on demand via a server-side Drive XLS→Sheets conversion (no vendored parser).
-- **Append-friendly transactions.** Each loan is one row: `DATA_PRESTEC` filled on checkout, `DATA_RETORN` filled on return. The librarian can edit either column directly.
-- **No real authentication.** The web app is `ANYONE_ANONYMOUS`. Students identify with a name typeahead + 3-emoji PIN. The PIN is stored as a plain string in the `estudiants` sheet.
-
----
-
-## Sheets
-
-### `estudiants`
-| Column | Description |
-|--------|-------------|
-| `ID_ESTUDIANT` | Auto-derived key: `{CLASSE}-{NOM}` (e.g. `4A-MARIA`). Collisions get a trailing index: `4A-MARIA-2`. |
-| `NOM` | First name |
-| `COGNOM` | Last name |
-| `NIVELL` | Grade level (P3…P6, 1r…6è) |
-| `CLASSE` | Class letter (A, B, C…) |
-| `EMOJI_PIN` | 3-emoji sequence, e.g. `🐱🌈🦊`. Order matters. |
-| `BAIXA` | `TRUE` = student has left. Rows with `BAIXA = TRUE` are invisible to the app. |
-
-### `transaccions`
-| Column | Description |
-|--------|-------------|
-| `ID_TRANSACCIO` | `T-{row_number}` at creation time, e.g. `T-17` |
-| `ID_LLIBRE` | `NUMERO` from the ePergam catalog |
-| `ID_ESTUDIANT` | FK → `estudiants.ID_ESTUDIANT` |
-| `DATA_PRESTEC` | Checkout timestamp |
-| `DATA_RETORN` | Return timestamp. Empty = still checked out. |
-| `VALORACIÓ` | Optional star rating (future use) |
-| `RESSENYA` | Optional review text (future use) |
-
-Book availability is derived at runtime: if the last row for a given `ID_LLIBRE` has `DATA_RETORN` empty, the book is checked out. The librarian can force-return a book by filling `DATA_RETORN` directly.
-
----
-
-## API Endpoints
-
-All endpoints use `doGet` with `?action=` query parameters (no `doPost` — GAS redirects POST to login even on anonymous deployments).
-
-| URL | Description |
-|-----|-------------|
-| `/exec` | Serves the kiosk SPA (`WebAppMain.html`) |
-| `/exec?action=catalog` | Full catalog JSON from Drive XLS (for IndexedDB seeding) |
-| `/exec?action=students&q=mar` | Student typeahead (min 2 chars). Never includes `EMOJI_PIN`. |
-| `/exec?action=status&bookId=<NUMERO>` | `{ disponible, estudiant?, data? }` |
-| `/exec?action=checkout&bookId=<id>&studentId=<id>&pin=🐱🌈🦊` | Check out a book |
-| `/exec?action=return&bookId=<id>&studentId=<id>&pin=🐱🌈🦊` | Return a book |
-
-All JSON responses: `{ success: boolean, message?: string, data?: any }`.
-
----
-
-## File Reference
-
-| File | Purpose |
-|------|---------|
-| `appsscript.json` | Manifest: scopes, Drive API v3, webapp config |
-| `CONFIG.js` | Global config + `setupConfiguration()` + `resetTriggers()` |
-| `Database.js` | Sheet read/write: students, transactions |
-| `Api.js` | Business logic: catalog, student search, checkout, return |
-| `WebApp.js` | HTTP entry point: `doGet` router + `jsonOut_` |
-| `FetchCatalog.js` | ePergam XLS fetch (`fetchAndSaveEpergamXls_`) + Drive parse (`readCatalogFromDrive_`) |
-| `Triggers.js` | Time-based trigger handler (`triggerOnCronUpdateCatalog`) |
-| `Code.js` | `onOpen` menu + `showLibraryUI` + `syncCatalogManual` |
-| `LibraryUI.html` | Admin sidebar (kept for future back-office operations) |
-| `WebAppMain.html` | Kiosk SPA — to be implemented |
-
----
 
 ## Setup
 
@@ -88,16 +12,12 @@ Run `setupConfiguration()` from the GAS editor (menu: **Biblioteca → Configura
 | Property | Description |
 |----------|-------------|
 | `EPERGAM_SCHOOL_ID` | School code used in the ePergam URL, e.g. `08038260` |
-| `GOOGLE_DRIVE_FILE_ID` | Drive file ID of the XLS catalog (create a placeholder file first) |
-| `SPREADSHEET_ID` | ID of the Google Spreadsheet containing `estudiants` and `transaccions` |
 
-### 2. Sheets
+### 2. Seed the catalog
 
-Create the `estudiants` and `transaccions` sheets in the spreadsheet with the exact column headers listed above. The first row of each sheet is the header row.
+Run **Biblioteca → Sincronitzar catàleg** from the spreadsheet menu (or call `fetchAndImportCatalog_()` from the GAS editor).
 
-### 3. Trigger
-
-Run `resetTriggers()` from the GAS editor. This creates a daily trigger at 03:00 Europe/Madrid that saves the latest ePergam XLS to Drive.
+All three sheets (`ESTUDIANTS`, `TRANSACCIONS`, `CATALEG`) are **created automatically with the correct headers** the first time any API function runs — no manual sheet setup needed.
 
 ### 4. Deploy
 
@@ -107,15 +27,165 @@ Deploy as a web app:
 
 Copy the `/exec` URL — this is the kiosk URL to open on the tablet.
 
----
 
 ## Catalog Sync
 
-The catalog XLS is fetched from ePergam once per day by the cron trigger and saved to the configured Drive file. The librarian can also trigger a manual sync from the **Biblioteca** menu → **Sincronitzar catàleg**.
+The librarian triggers a sync from **Biblioteca → Sincronitzar catàleg**. It:
+1. Downloads the XLS from ePergam.
+2. Parses the XLS bytes in memory using SheetJS (`Library/xlsx.js`).
+3. Clears and rewrites the `catàleg` sheet with all rows from the XLS.
 
-When `?action=catalog` is called (tablet IndexedDB refresh), the script downloads the XLS blob from Drive, converts it to a temporary Sheets file via the Drive API (server-side BIFF8 parsing, no library needed), reads the 5 relevant columns (`NUMERO`, `TITOL`, `AUTOR`, `NIVELL`, `ESTAT`), and deletes the temporary file.
+The tablet client caches books and students separately in IndexedDB with a 24-hour TTL. Book availability is never cached — it is always fetched live when the student opens a book detail page.
 
----
+## Architecture
+
+```
+ePergam (Generalitat) ──→ Drive (XLS backup)
+                      ──→ "CATALEG" sheet (via SheetJS, daily trigger)
+                               ↓
+                        google.script.run.getCatalog()
+                        google.script.run.getStudents()
+                               ↓
+                        tablet IndexedDB (TTL: 24h)
+                               ↓
+                        tablet kiosk (WebAppKiosk.html)
+                               ↓
+              google.script.run.getBookStatus()    ← book detail page (lazy)
+              google.script.run.authenticateStudent()
+              google.script.run.checkoutBook()
+              google.script.run.checkinBook()
+                               ↓
+                        TRANSACCIONS sheet
+```
+
+- **`CATALEG` sheet is the catalog source of truth.** Populated once per day by the trigger, which parses the Drive XLS using a vendored SheetJS build (`Library/xlsx.js`) and writes all rows directly — no temp files.
+- **Availability is always live.** The book detail page fetches `getBookStatus()` on mount; it is never cached in IndexedDB.
+- **Append-friendly transactions.** Each loan is one row: `DATA_PRESTEC` filled on checkout, `DATA_RETORN` filled on return. The librarian can edit either column directly.
+- **No real authentication.** The web app is `ANYONE_ANONYMOUS`. Students identify with a name typeahead + 3-emoji PIN. The PIN is stored as a plain string in the `ESTUDIANTS` sheet.
+
+
+## File Reference
+
+| File | Purpose |
+|------|---------|
+| `appsscript.json` | Manifest: scopes, Drive API v3, webapp config |
+| `CONFIG.js` | Global config + `setupConfiguration()` |
+| `Code.js` | `onOpen` menu + `syncCatalogManual` |
+| `FetchCatalog.js` | ePergam XLS fetch + `importXlsToCatalogSheet_` (SheetJS parse → sheet write) |
+| `Database.js` | Sheet read/write: students, transactions |
+| `WebApp.js` | Web app entry point: `doGet` serving the kiosk SPA |
+| `WebAppIndex.html` | Kiosk SPA entry point (template) |
+| `WebAppKiosk.html` | Kiosk React app (Babel JSX) |
+| `WebAppCSS.html` | Kiosk styles |
+| `WebAppI18n.html` | i18n strings (EN / ES / CA) |
+| `WebAppEmojiKeypad.html` | Emoji pool + `buildEmojiGrid` (PIN keypad logic) |
+| `WebAppKioskApi.js` | `google.script.run` API for the kiosk client |
+| `Helper.js` | `getOrCreateSheet_`, `getSheetData_`, `include` |
+| `Library/xlsx.js` | Vendored SheetJS mini build (parses XLS bytes server-side) |
+
+
+## Sheets
+
+All sheets are created automatically with the correct headers on first use — no manual setup needed. Sheet names and column headers are defined in `CONFIG.js`.
+
+### `CATALEG`
+All columns from the ePergam XLS, imported verbatim (headers come from the XLS). The app reads `NUMERO`, `TITOL`, `AUTOR`, `NIVELL`, `ESTAT`. Rows where `ESTAT = BAIXA` or `NUMERO` is blank are filtered out when serving to the client.
+
+### `ESTUDIANTS` (`CONFIG.COLS_STUDENTS`)
+| Column | Description |
+|--------|-------------|
+| `ID_ESTUDIANT` | Unix ms epoch at creation time, e.g. `1748384051234`. Generated by `createStudent_()`. |
+| `NOM` | First name |
+| `COGNOM` | Last name (optional) |
+| `NIVELL` | Grade level (i3…i5, 1r…6è) |
+| `CLASSE` | Class letter (A, B, etc.) |
+| `EMOJI_PIN` | 3-emoji sequence, e.g. `🐱🌈🦊`. Order matters. Leave blank to allow the student to log in without a PIN. |
+
+### `TRANSACCIONS` (`CONFIG.COLS_TRANSACTIONS`)
+| Column | Description |
+|--------|-------------|
+| `ID_TRANSACCIO` | Unix ms epoch at creation time, e.g. `1748384051234`. Generated by `checkoutBook()`. |
+| `ID_LLIBRE` | `NUMERO` from the ePergam catalog |
+| `ID_ESTUDIANT` | FK → `ESTUDIANTS.ID_ESTUDIANT` |
+| `DATA_PRESTEC` | Checkout timestamp |
+| `DATA_RETORN` | Return timestamp. Empty = still checked out. |
+| `VALORACIÓ` | Optional star rating (future use) |
+| `RESSENYA` | Optional review text (future use) |
+
+Book availability is derived at runtime: if the last row for a given `ID_LLIBRE` has `DATA_RETORN` empty, the book is checked out. The librarian can force-return a book by filling `DATA_RETORN` directly.
+
+
+## API
+
+### `google.script.run` (kiosk client)
+
+| Function | Description |
+|----------|-------------|
+| `getCatalog()` | All non-BAIXA books from `CATALEG` sheet. No availability — fetched lazily. |
+| `getStudents()` | All active students (no `EMOJI_PIN`). |
+| `getBookStatus(bookId)` | `{ success, disponible, estudiant?, data? }` — live, per book. |
+| `authenticateStudent(studentId, pin)` | Validates 3-emoji PIN → returns student + open checkouts. |
+| `checkoutBook(studentId, bookId)` | Checks availability + student limit, appends transaction row. |
+| `checkinBook(checkoutId)` | Stamps `DATA_RETORN` on the open transaction row. |
+
+
+## Kiosk — Footer Drawer Login
+
+A persistent green footer bar sits at the bottom of the 1180×820 canvas at all times (except during emoji-PIN entry, where it is hidden to give the grid full height).
+
+### Signed-out state
+The bar shows a **"Sign in" CTA** button. Tapping it:
+1. Opens the 3-step login drawer (slides up from the footer).
+2. Kicks off a fresh `getStudents()` call in the background.
+
+### 3-step login flow
+
+| Step | What the student sees |
+|------|-----------------------|
+| **1 — Grade** | 3 × 3 grid of grade buttons (`i3`, `i4`, `i5`, `1er` … `6è`), each showing its Catalan name as a subtitle. |
+| **2 — Line** | Two large buttons — `A` and `B`. |
+| **3 — Student** | Horizontal scroll row of avatar cards filtered to `NIVELL = selectedGrade` and `CLASSE = selectedLine`. If the fetch is still in progress a spinner is shown. |
+
+Tapping a student card closes the drawer and opens the full-screen emoji-PIN auth screen (`intent: 'login'`). On success the session is set and the screen returns to **Home** — the footer bar now shows the signed-in state.
+
+### Signed-in state
+| Element | Behaviour |
+|---------|-----------|
+| Avatar + name + grade/line | Tap the bar (or the avatar area) to toggle the account drawer |
+| Auto-logout progress bar | A thin progress strip at the top of the bar drains over `KIOSK_AUTO_LOGOUT_SECONDS`; any interaction resets it |
+| Countdown chip | Shows seconds remaining (`Signing out in Xs`) |
+| **All done** button | Signs out immediately; session cleared, bar returns to CTA state |
+
+Tapping the bar when signed in opens the **account drawer**, which lists all currently checked-out books with their due dates and a **Return** button for each.
+
+> **Note on the `user` route**: after a book checkout the app still navigates to `UserSummaryScreen` (full-screen), which has its own auto-logout timer. The footer auto-logout is active on all other routes.
+
+### CONFIG keys
+
+```javascript
+// CONFIG.js
+KIOSK_GRADES: [
+  { id: 'i3',  label: 'i3',  name: 'Infantil 3' },
+  // …
+  { id: '6è',  label: '6è',  name: 'Sisè' },
+],
+// grade.id  → must match the NIVELL column value in ESTUDIANTS
+// grade.label → short string shown on the grade button
+// grade.name  → full Catalan name shown as button subtitle
+
+KIOSK_CLASS_LINES: ['A', 'B'],
+// Values must match the CLASSE column in ESTUDIANTS.
+// Adding a third line is a one-element change here + a new sheet entry.
+```
+
+Both arrays are injected into `window.KIOSK_CONFIG` via `WebAppIndex.html` and read as `GRADES` / `CLASS_LINES` constants in `WebAppKiosk.html`.
+
+**Filtering students (step 3):**
+```javascript
+students.filter(s => s.grade === selectedGrade.id && s.email === selectedLine)
+// s.email maps to the CLASSE column — a naming quirk in the existing API
+```
+
 
 ## Development
 

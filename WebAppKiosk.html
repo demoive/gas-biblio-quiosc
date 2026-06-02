@@ -1,0 +1,1065 @@
+<script type="text/babel">
+(function () {
+'use strict';
+
+// ── Config (values injected from CONFIG.js via index.html template) ──────────
+const EMOJI_COLS          = (window.KIOSK_CONFIG || {}).EMOJI_COLS          || 8;
+const EMOJI_ROWS          = (window.KIOSK_CONFIG || {}).EMOJI_ROWS          || 4;
+const EMOJI_SLOTS         = EMOJI_COLS * EMOJI_ROWS;
+const AUTO_LOGOUT_SECONDS = (window.KIOSK_CONFIG || {}).AUTO_LOGOUT_SECONDS || 60;
+const CATALOG_TTL_MS      = (window.KIOSK_CONFIG || {}).CATALOG_TTL_MS      || 30 * 60 * 1000;
+const LOCALES             = (window.KIOSK_CONFIG || {}).LOCALES             || ['ca', 'es', 'en'];
+const LANG_TO_LOCALE      = (window.KIOSK_CONFIG || {}).LANG_TO_LOCALE      || { ca:'ca-ES', es:'es-ES', en:'en-US' };
+const GRADES              = (window.KIOSK_CONFIG || {}).GRADES              || [];
+const CLASS_LINES         = (window.KIOSK_CONFIG || {}).CLASS_LINES         || ['A', 'B'];
+const LIBRARIAN_NAME      = (window.KIOSK_CONFIG || {}).LIBRARIAN_NAME      || '';
+
+// ── GAS bridge ───────────────────────────────────────────────────────────────
+function gasCall(fnName, ...args) {
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(r => {
+        try { resolve(typeof r === 'string' ? JSON.parse(r) : r); }
+        catch (e) { reject(new Error('Invalid response from server')); }
+      })
+      .withFailureHandler(err => reject(new Error(String(err?.message || err))))
+      [fnName](...args);
+  });
+}
+
+// ── IndexedDB catalog cache ──────────────────────────────────────────────────
+const IDB_NAME    = 'biblio_quiosc';
+const IDB_VERSION = 1;
+let _idb = null;
+
+function openDB() {
+  if (_idb) return Promise.resolve(_idb);
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = e => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('catalog')) db.createObjectStore('catalog', { keyPath: 'key' });
+    };
+    req.onsuccess = e => { _idb = e.target.result; resolve(_idb); };
+    req.onerror   = e => reject(e.target.error);
+  });
+}
+
+async function idbPut(key, value) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('catalog', 'readwrite');
+    tx.objectStore('catalog').put({ key, value, ts: Date.now() });
+    tx.oncomplete = resolve;
+    tx.onerror    = reject;
+  });
+}
+
+async function idbGet(key) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx  = db.transaction('catalog', 'readonly');
+    const req = tx.objectStore('catalog').get(key);
+    req.onsuccess = e => resolve(e.target.result || null);
+    req.onerror   = reject;
+  });
+}
+
+
+const I18nCtx = React.createContext({ t: makeT(DEFAULT_LANG), locale: LOCALES[DEFAULT_LANG], lang: DEFAULT_LANG, setLang: () => {} });
+const useI18n  = () => React.useContext(I18nCtx);
+
+// ── Icons (inline SVG) ───────────────────────────────────────────────────────
+const Icon = {
+  search: (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>,
+  x:      (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.6" strokeLinecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>,
+  back:   (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 6 9 12 15 18"/></svg>,
+  check:  (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 12.5 10 18.5 20 6.5"/></svg>,
+  user:   (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="9" r="4"/><path d="M4 20 c0 -4 4 -6 8 -6 s8 2 8 6"/></svg>,
+  book:   (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 3.5 h11 a2 2 0 0 1 2 2 V20 H7 a2 2 0 0 1 -2 -2 V3.5 Z"/><line x1="9" y1="3.5" x2="9" y2="20"/></svg>,
+  clock:  (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>,
+  lock:   (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11 V8 a4 4 0 0 1 8 0 V11"/></svg>,
+  logo:   (s=36,c='currentColor') => <svg width={s} height={s} viewBox="0 0 36 36" fill="none"><rect x="3" y="6" width="13" height="24" rx="2" fill={c}/><rect x="17" y="6" width="13" height="24" rx="2" fill="none" stroke={c} strokeWidth="2.5"/><rect x="6" y="11" width="7" height="2.2" rx="1.1" fill="#fff" opacity="0.85"/><rect x="20" y="11" width="7" height="2.2" rx="1.1" fill={c}/></svg>,
+  return:   (s=24,c='currentColor') => <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 14 L4 9 l5 -5"/><path d="M4 9 h11 a5 5 0 0 1 0 10 h-2"/></svg>,
+  chevron:  (dir='up',s=22,c='currentColor') => dir==='up'
+    ? <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+    : <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>,
+};
+
+// ── Book cover ────────────────────────────────────────────────────────────────
+function PlaceholderCover({ w, h }) {
+  const { t } = useI18n();
+  const s=[]; const sw=Math.max(6,w/14);
+  for(let x=-h;x<w+h;x+=sw*2) s.push(<line key={x} x1={x} y1={0} x2={x+h} y2={h} stroke="#D7DBD3" strokeWidth={sw}/>);
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="book-cover-img">
+      <defs><clipPath id={`pc-${w}-${h}`}><rect width={w} height={h} rx={6}/></clipPath></defs>
+      <g clipPath={`url(#pc-${w}-${h})`}><rect width={w} height={h} fill="#EDEFEA"/><g opacity={0.7}>{s}</g></g>
+      <g transform={`translate(${w/2-w*0.14},${h/2-w*0.16})`}>
+        <rect width={w*0.28} height={w*0.32} rx={3} fill="#FAFBF8" stroke="#9DA59A" strokeWidth={1.5}/>
+        <line x1={w*0.14} y1={3} x2={w*0.14} y2={w*0.32-3} stroke="#9DA59A" strokeWidth={1.2}/>
+        <line x1={w*0.05} y1={w*0.10} x2={w*0.11} y2={w*0.10} stroke="#9DA59A" strokeWidth={1.2}/>
+        <line x1={w*0.17} y1={w*0.10} x2={w*0.23} y2={w*0.10} stroke="#9DA59A" strokeWidth={1.2}/>
+      </g>
+      <text x={w/2} y={h-Math.max(10,h*0.08)} fontFamily="ui-monospace,'SF Mono',Menlo,monospace" fontSize={Math.max(8,w*0.06)} fill="#6A7268" textAnchor="middle" letterSpacing="0.05em">{t('book.noCover')}</text>
+      <rect x={0.5} y={0.5} width={w-1} height={h-1} fill="none" stroke="rgba(0,0,0,.08)" rx={6}/>
+    </svg>
+  );
+}
+
+const COVER_SIZES = { xs:{w:56,h:80}, sm:{w:96,h:136}, md:{w:132,h:188}, lg:{w:220,h:312}, xl:{w:300,h:426} };
+function BookCover({ book, size='md' }) {
+  const { w, h } = typeof size==='string' ? COVER_SIZES[size] : size;
+  const [imgErr, setImgErr] = React.useState(false);
+  if (book.coverUrl && !imgErr) {
+    return <img src={book.coverUrl} width={w} height={h} className="book-cover-img" alt={book.title} onError={()=>setImgErr(true)}/>;
+  }
+  return <PlaceholderCover w={w} h={h}/>;
+}
+
+// ── Search helpers ────────────────────────────────────────────────────────────
+/**
+ * Normalises a string for accent-insensitive search:
+ * decomposes accented chars (NFD) then strips combining marks,
+ * so "adele" matches "Adèle", "adéle", "adélé", etc.
+ */
+function normalizeSearch_(s) {
+  return (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+// ── Date helpers ──────────────────────────────────────────────────────────────
+function fmtShort(iso, locale='en-US') {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString(locale, { month:'short', day:'numeric' });
+}
+function daysAgo(iso) {
+  if (!iso) return 0;
+  return Math.max(0, Math.floor((Date.now()-new Date(iso).getTime())/(24*3600*1000)));
+}
+function fmtTime(d, locale='en-US') {
+  return d.toLocaleString(locale, { weekday:'long', month:'long', day:'numeric' });
+}
+
+// ── Shared components ─────────────────────────────────────────────────────────
+function Avatar({ name, size=56, hue }) {
+  const initials = name.split(' ').map(p=>p[0]).slice(0,2).join('').toUpperCase();
+  const h = hue ?? (Math.abs(name.charCodeAt(0)*11+(name.charCodeAt(1)||0)*7)%360);
+  return <div className="avatar" style={{ width:size, height:size, background:`hsl(${h} 50% 90%)`, color:`hsl(${h} 60% 30%)`, fontSize:size*0.4 }}>{initials}</div>;
+}
+
+function LangSwitcher({ lang, setLang }) {
+  return (
+    <div className="lang-switch" role="radiogroup" aria-label="Language">
+      {LOCALES.map(l => (
+        <button key={l} role="radio" aria-checked={lang===l}
+                className={lang===l?'is-active':''} onClick={()=>setLang(l)}>
+          {l.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Header({ onHome, time }) {
+  const { t, lang, setLang } = useI18n();
+  return (
+    <header className="kiosk-header">
+      <span className="time">{time}</span>
+      <div className="header-right">
+        <LangSwitcher lang={lang} setLang={setLang}/>
+      </div>
+    </header>
+  );
+}
+
+function SearchInput({ value, onChange, placeholder, size='lg', accent, onFocus, onBlur, onKeyDown, autoFocus, icon='search' }) {
+  const ref = React.useRef(null);
+  React.useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
+  return (
+    <div className={`search-input search-input-${size}`} style={accent?{'--accent-c':accent}:null}>
+      <span className="search-icon">{icon==='search'?Icon.search(size==='lg'?32:24):Icon.user(size==='lg'?32:24)}</span>
+      <input ref={ref} type="text" value={value} onChange={e=>onChange(e.target.value)}
+             placeholder={placeholder} onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown}/>
+      {value && <button className="clear-btn" onClick={()=>onChange('')} aria-label="Clear">{Icon.x(size==='lg'?22:18)}</button>}
+    </div>
+  );
+}
+
+function BigButton({ children, variant='primary', onClick, disabled, full, icon, style }) {
+  return (
+    <button className={`big-btn big-btn-${variant}${full?' is-full':''}`} onClick={onClick} disabled={disabled} style={style}>
+      {icon && <span className="big-btn-icon">{icon}</span>}<span>{children}</span>
+    </button>
+  );
+}
+
+function BookCard({ book, onClick }) {
+  return (
+    <button className="book-card" onClick={onClick}>
+      <div className="book-card-cover"><BookCover book={book} size="md"/></div>
+      <div className="book-card-meta">
+        <div className="book-card-title">{book.title}</div>
+        <div className="book-card-author">{book.author}</div>
+      </div>
+    </button>
+  );
+}
+
+function UserCard({ user, onClick }) {
+  return (
+    <button className="user-card" onClick={onClick}>
+      <Avatar name={user.fullName} size={64}/>
+      <div className="user-card-meta">
+        <div className="user-card-name">{user.fullName}</div>
+        <div className="user-card-email">{user.class || user.grade}</div>
+      </div>
+      <span className="user-card-grade">{user.grade}</span>
+    </button>
+  );
+}
+
+// ── LoadingScreen ─────────────────────────────────────────────────────────────
+function LoadingScreen({ error, onRetry }) {
+  const { t } = useI18n();
+  return (
+    <div className="screen screen-loading">
+      <div className="loading-logo">{Icon.logo(64,'var(--primary)')}</div>
+      {error ? (
+        <>
+          <div className="loading-error">{t('loading.error')}</div>
+          <BigButton onClick={onRetry}>{t('loading.retry')}</BigButton>
+        </>
+      ) : (
+        <>
+          <div className="loading-text">{t('loading.text')}</div>
+          <div className="loading-spinner"/>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── HomeScreen ────────────────────────────────────────────────────────────────
+function HomeScreen({ books, onPickBook, time, onHome }) {
+  const { t, locale } = useI18n();
+  const [bookQ,     setBookQ]     = React.useState('');
+  const [activeIdx, setActiveIdx] = React.useState(-1);
+  const itemRefs = React.useRef([]);
+
+  // All matches — used for the total count shown in the hint header
+  const filteredBooks = React.useMemo(() => {
+    const q = normalizeSearch_(bookQ.trim());
+    return q ? books.filter(b => normalizeSearch_(b.title).includes(q) || normalizeSearch_(b.author).includes(q)) : [];
+  }, [bookQ, books]);
+
+  // Capped slice rendered in the dropdown
+  const visibleBooks = React.useMemo(() => filteredBooks.slice(0, 20), [filteredBooks]);
+
+  // Reset highlight whenever results change (new query)
+  React.useEffect(() => { setActiveIdx(-1); }, [visibleBooks]);
+
+  // Keep highlighted item scrolled into view
+  React.useEffect(() => {
+    if (activeIdx >= 0) itemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx]);
+
+  const handlePickBook = (bookId) => { setBookQ(''); setActiveIdx(-1); onPickBook(bookId); };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx(i => Math.min(i + 1, visibleBooks.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx(i => Math.max(i - 1, -1));
+    } else if (e.key === 'Enter' && activeIdx >= 0) {
+      e.preventDefault();
+      handlePickBook(visibleBooks[activeIdx].id);
+    } else if (e.key === 'Escape') {
+      setBookQ(''); setActiveIdx(-1);
+    }
+  };
+
+  return (
+    <div className="screen screen-home">
+      <Header onHome={onHome} time={time}/>
+      <div className="home-main">
+        <h1>{t('home.heroLine1')}<br/><span className="hero-accent">{t('home.heroLine2')}</span></h1>
+        <div className="home-search-wrap">
+          <SearchInput
+            value={bookQ}
+            onChange={setBookQ}
+            placeholder={t('home.findBookPh')}
+            size="lg"
+            icon="search"
+            onKeyDown={handleKeyDown}
+          />
+          {bookQ.trim() && (
+            <div className="typeahead typeahead-below" role="listbox">
+              {visibleBooks.length > 0 && (
+                <div className="typeahead-hint">
+                  {filteredBooks.length > visibleBooks.length
+                    ? t('home.resultsCapped', { shown: visibleBooks.length, total: filteredBooks.length })
+                    : t('home.resultsCount',  { n: filteredBooks.length })
+                  }
+                </div>
+              )}
+              {visibleBooks.length > 0
+                ? visibleBooks.map((b, i) => (
+                    <button key={b.id} ref={el => itemRefs.current[i] = el}
+                      role="option" aria-selected={i === activeIdx}
+                      className={`typeahead-item${i === activeIdx ? ' is-active' : ''}`}
+                      onClick={() => handlePickBook(b.id)}>
+                      <div className="typeahead-item-cover">
+                        <BookCover book={b} size={{w:40,h:56}}/>
+                      </div>
+                      <div className="typeahead-item-meta">
+                        <div className="typeahead-item-title">{b.title}</div>
+                        <div className="typeahead-item-sub">{b.author}</div>
+                      </div>
+                    </button>
+                  ))
+                : <div className="typeahead-empty">{t('home.noBooks')}</div>
+              }
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── BookDetailScreen ──────────────────────────────────────────────────────────
+function BookDetailScreen({ book, onBack, onCheckout, checkoutPending, time, onHome }) {
+  const { t } = useI18n();
+  const [status, setStatus] = React.useState(null); // null = loading
+
+  React.useEffect(() => {
+    gasCall('getBookStatus', book.id)
+      .then(r => setStatus(r))
+      .catch(() => setStatus({ success: false }));
+  }, [book.id]);
+
+  const available = status?.disponible ?? null; // null while loading
+
+  return (
+    <div className="screen screen-book">
+      <Header onHome={onHome} time={time}/>
+      <button className="back-btn" onClick={onBack}>{Icon.back(22)} {t('book.back')}</button>
+      <div className="book-detail">
+        <div className="book-detail-cover"><BookCover book={book} size="xl"/></div>
+        <div className="book-detail-info">
+          <h1>{book.title}</h1>
+          <div className="book-author">{t('book.by',{author:book.author})}</div>
+          <div className={`pill pill-lg${available===null?' pill-checking':available?' pill-in':' pill-out'}`}>
+            {available === null
+              ? <><div className="loading-spinner loading-spinner-xs"/>{t('book.checking')}</>
+              : <><span className="pill-dot"/>{available ? t('book.available') : t('book.notAvailable')}</>
+            }
+          </div>
+          {(book.readingLevel || book.genre) && (
+            <div className="book-meta-chips">
+              {book.genre && <span className="book-meta-chip">{book.genre}</span>}
+              {book.readingLevel && <span className="book-meta-chip">{book.readingLevel}</span>}
+            </div>
+          )}
+          {book.synopsis && <p className="book-synopsis">{book.synopsis}</p>}
+          {checkoutPending
+            ? <BigButton variant="primary" disabled full icon={<div className="loading-spinner loading-spinner-md loading-spinner-light"/>}>{t('book.checkout')}</BigButton>
+            : available === true
+              ? <BigButton variant="primary" onClick={onCheckout} icon={Icon.check(28)} full>{t('book.checkout')}</BigButton>
+              : available === false
+                ? <BigButton variant="muted" disabled full icon={Icon.lock(28)}>{t('book.notAvailable')}</BigButton>
+                : <BigButton variant="muted" disabled full>{t('book.checkout')}</BigButton>
+          }
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+
+// ── AccountFooter ─────────────────────────────────────────────────────────────
+// The green bar IS the drawer — a single 740px element normally translated down
+// 652px so only the 88px bar is visible.  .is-open slides it fully into view.
+// Login views (grade → line → student → emoji auth) all live on the green
+// surface; which view shows is derived from selection state, not a step counter.
+// When pendingCheckoutBookId is set, checkout is triggered after auth completes.
+function AccountFooter({ session, grades, classLines, onLoginSuccess, onSignOut, onCheckin, books, pendingCheckoutBookId, onClearPendingCheckout }) {
+  const { t } = useI18n();
+
+  // ── Drawer / login state ────────────────────────────────────
+  const [drawerOpen,       setDrawerOpen]       = React.useState(false);
+  const [selectedGrade,    setSelectedGrade]    = React.useState(null);
+  const [selectedLine,     setSelectedLine]     = React.useState(null);
+  const [freshStudents,    setFreshStudents]    = React.useState(null);
+  const [fetchingStudents, setFetchingStudents] = React.useState(false);
+
+  // ── In-drawer auth state ────────────────────────────────────
+  const [pendingStudent, setPendingStudent] = React.useState(null);
+  const [authGrid,       setAuthGrid]       = React.useState([]);
+  const [entered,        setEntered]        = React.useState([]);
+  const [shake,          setShake]          = React.useState(false);
+  const [authLoading,    setAuthLoading]    = React.useState(false);
+  const [authError,      setAuthError]      = React.useState('');
+
+  // ── Session / return state ──────────────────────────────────
+  const [secsLeft,       setSecsLeft]       = React.useState(AUTO_LOGOUT_SECONDS);
+  const [returning,      setReturning]      = React.useState(null);
+  const [justCheckedOut, setJustCheckedOut] = React.useState(null);  // book object
+  const [checkoutError,  setCheckoutError]  = React.useState(null);  // error string
+  const [checkoutLoading, setCheckoutLoading] = React.useState(false); // true while checkoutBook call is in-flight post-auth
+  const [loginLoading,    setLoginLoading]    = React.useState(false); // true while loginStudent call is in-flight (no-PIN path)
+  const lastInteract = React.useRef(Date.now());
+
+  // Auto-dismiss feedback toasts after 5 seconds
+  React.useEffect(() => {
+    if (!justCheckedOut && !checkoutError && !authError) return;
+    const id = setTimeout(() => {
+      setJustCheckedOut(null);
+      setCheckoutError(null);
+      setAuthError('');
+    }, 5000);
+    return () => clearTimeout(id);
+  }, [justCheckedOut, checkoutError, authError]);
+
+  // Reset timer + close drawer on session change
+  React.useEffect(() => {
+    if (session) {
+      lastInteract.current = Date.now();
+      setSecsLeft(AUTO_LOGOUT_SECONDS);
+    } else {
+      setDrawerOpen(false);
+    }
+  }, [session?.student?.id]);
+
+  // Open drawer (+ call checkout if already logged in) when checkout is triggered
+  React.useEffect(() => {
+    if (!pendingCheckoutBookId) return;
+    if (session) {
+      setCheckoutError(null);
+      setCheckoutLoading(true);
+      setDrawerOpen(true);
+      gasCall('checkoutBook', session.student.id, pendingCheckoutBookId)
+        .then(result => {
+          setCheckoutLoading(false);
+          if (result.success) {
+            const book = books.find(b => b.id === pendingCheckoutBookId);
+            setJustCheckedOut(book || null);
+            const newCo = { checkoutId: result.checkoutId, bookId: pendingCheckoutBookId, checkoutDate: new Date().toISOString() };
+            onLoginSuccess(session.student, [...(session.checkouts || []), newCo]);
+          } else {
+            setCheckoutError(result.error || 'user.checkoutError');
+          }
+          onClearPendingCheckout();
+          setDrawerOpen(true);
+        })
+        .catch(() => { setCheckoutLoading(false); setCheckoutError('user.checkoutError'); onClearPendingCheckout(); setDrawerOpen(true); });
+    } else {
+      handleLoginClick();
+    }
+  }, [pendingCheckoutBookId]);
+
+  // Auto-logout — active whenever a session is set
+  React.useEffect(() => {
+    if (!session) return;
+    const id = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - lastInteract.current) / 1000);
+      const rem     = Math.max(0, AUTO_LOGOUT_SECONDS - elapsed);
+      setSecsLeft(rem);
+      if (rem === 0) handleSignOut();
+    }, 250);
+    return () => clearInterval(id);
+  }, [session]);
+
+  const bump = () => { lastInteract.current = Date.now(); setSecsLeft(AUTO_LOGOUT_SECONDS); };
+
+  // Reset idle timer on any page interaction when logged in
+  React.useEffect(() => {
+    if (!session) return;
+    const handler = () => { lastInteract.current = Date.now(); setSecsLeft(AUTO_LOGOUT_SECONDS); };
+    document.addEventListener('click',      handler, true);
+    document.addEventListener('touchstart', handler, true);
+    document.addEventListener('keydown',    handler, true);
+    return () => {
+      document.removeEventListener('click',      handler, true);
+      document.removeEventListener('touchstart', handler, true);
+      document.removeEventListener('keydown',    handler, true);
+    };
+  }, [session]);
+
+  // ── Login flow ──────────────────────────────────────────────
+  const handleLoginClick = () => {
+    setDrawerOpen(true);
+    setSelectedGrade(null);
+    setSelectedLine(null);
+    setFreshStudents(null);
+    setPendingStudent(null);
+    setEntered([]);
+    setAuthError('');
+    setFetchingStudents(true);
+    gasCall('getStudents')
+      .then(r  => { setFreshStudents(r.students || []); setFetchingStudents(false); })
+      .catch(() => { setFreshStudents([]);              setFetchingStudents(false); });
+  };
+
+  const handleGradePick = (grade) => setSelectedGrade(grade);
+  const handleLinePick  = (line)  => setSelectedLine(line);
+
+  // Student selected → skip auth entirely if no PIN, otherwise show emoji grid
+  const handleStudentPick = (student) => {
+    if (!student.hasPin) {
+      setSelectedGrade(null); setSelectedLine(null); setFreshStudents(null);
+      setLoginLoading(true);
+      setDrawerOpen(true);
+      gasCall('loginStudent', student.id).then(coResult => {
+        setLoginLoading(false);
+        const studentData = coResult.success ? coResult.student : { id:student.id, fullName:student.fullName, grade:student.grade, class:student.class };
+        const existingCheckouts = (coResult.success && coResult.checkouts) ? coResult.checkouts : [];
+        if (pendingCheckoutBookId) {
+          onLoginSuccess(studentData, existingCheckouts);
+          setCheckoutLoading(true);
+          gasCall('checkoutBook', student.id, pendingCheckoutBookId)
+            .then(result => {
+              setCheckoutLoading(false);
+              if (result.success) {
+                const book = books.find(b => b.id === pendingCheckoutBookId);
+                setJustCheckedOut(book || null);
+                const newCo = { checkoutId: result.checkoutId, bookId: pendingCheckoutBookId, checkoutDate: new Date().toISOString() };
+                onLoginSuccess(studentData, [...existingCheckouts, newCo]);
+              } else {
+                setCheckoutError(result.error || 'user.checkoutError');
+              }
+              onClearPendingCheckout();
+            })
+            .catch(() => {
+              setCheckoutLoading(false);
+              setCheckoutError('user.checkoutError');
+              onClearPendingCheckout();
+            });
+        } else {
+          onLoginSuccess(studentData, existingCheckouts);
+        }
+      });
+      return;
+    }
+    setPendingStudent(student);
+    setAuthGrid(buildEmojiGrid(EMOJI_COLS, EMOJI_ROWS, []));
+    setEntered([]); setShake(false); setAuthError('');
+  };
+
+  const filteredStudents = React.useMemo(() => {
+    if (!freshStudents || !selectedGrade || !selectedLine) return [];
+    return freshStudents.filter(s => s.grade === selectedGrade.id && s.class === selectedLine);
+  }, [freshStudents, selectedGrade, selectedLine]);
+
+  // ── In-drawer emoji auth ────────────────────────────────────
+  const tryAuthEntry = (emoji) => {
+    if (authLoading || entered.length >= 3) return;
+    const next = [...entered, emoji];
+    setEntered(next);
+    setAuthError('');
+    if (next.length === 3) {
+      setAuthLoading(true);
+      gasCall('authenticateStudent', pendingStudent.id, next.join(''))
+        .then(result => {
+          setAuthLoading(false);
+          if (result.success) {
+            if (pendingCheckoutBookId) {
+              setCheckoutLoading(true);
+              setPendingStudent(null); setEntered([]);
+              onLoginSuccess(result.student, result.checkouts || []);
+              gasCall('checkoutBook', result.student.id, pendingCheckoutBookId)
+                .then(coResult => {
+                  setCheckoutLoading(false);
+                  if (coResult.success) {
+                    const book = books.find(b => b.id === pendingCheckoutBookId);
+                    setJustCheckedOut(book || null);
+                    const newCo = { checkoutId: coResult.checkoutId, bookId: pendingCheckoutBookId, checkoutDate: new Date().toISOString() };
+                    onLoginSuccess(result.student, [...(result.checkouts || []), newCo]);
+                  } else {
+                    setCheckoutError(coResult.error || 'user.checkoutError');
+                  }
+                  onClearPendingCheckout();
+                  setDrawerOpen(true);
+                })
+                .catch(() => {
+                  setCheckoutLoading(false);
+                  setCheckoutError('user.checkoutError');
+                  onClearPendingCheckout();
+                  setDrawerOpen(true);
+                });
+            } else {
+              setDrawerOpen(true);
+              setPendingStudent(null);
+              setEntered([]);
+              onLoginSuccess(result.student, result.checkouts);
+            }
+          } else {
+            setShake(true);
+            setAuthError(t('auth.error'));
+            setTimeout(() => { setEntered([]); setShake(false); }, 700);
+          }
+        })
+        .catch(() => {
+          setAuthLoading(false);
+          setShake(true);
+          setAuthError(t('auth.error'));
+          setTimeout(() => { setEntered([]); setShake(false); }, 700);
+        });
+    }
+  };
+
+  // ── Sign-out ────────────────────────────────────────────────
+  const handleSignOut = React.useCallback(() => {
+    setDrawerOpen(false);
+    setSelectedGrade(null);
+    setSelectedLine(null);
+    setFreshStudents(null);
+    setPendingStudent(null);
+    setEntered([]);
+    setSecsLeft(AUTO_LOGOUT_SECONDS);
+    setJustCheckedOut(null);
+    setCheckoutError(null);
+    onSignOut();
+  }, [onSignOut]);
+
+  // Cancel a pending checkout and reset auth state when dismissing the drawer mid-flow
+  const handleDismissDrawer = React.useCallback(() => {
+    setDrawerOpen(false);
+    if (!session && pendingCheckoutBookId) {
+      onClearPendingCheckout();
+      setSelectedGrade(null);
+      setSelectedLine(null);
+      setFreshStudents(null);
+      setPendingStudent(null);
+      setEntered([]);
+      setCheckoutLoading(false);
+    }
+    bump();
+  }, [session, pendingCheckoutBookId, onClearPendingCheckout]);
+
+  // ── Return a book from the logged-in drawer ─────────────────
+  const handleMiniReturn = async (checkoutId) => {
+    setReturning(checkoutId);
+    bump();
+    try { await onCheckin(checkoutId); } finally { setReturning(null); }
+  };
+
+  // ── Derived values ──────────────────────────────────────────
+  const checkoutItems = (session?.checkouts || [])
+    .map(co => ({ ...co, book: books.find(b => b.id === co.bookId) }))
+    .filter(co => co.book)
+    .sort((a, b) => new Date(b.checkoutDate) - new Date(a.checkoutDate));
+
+  const pct = secsLeft / AUTO_LOGOUT_SECONDS;
+
+  // ── Render ──────────────────────────────────────────────────
+  return (
+    <>
+      {/* Floating feedback toast */}
+      {(justCheckedOut || checkoutError || authError) && (
+        <div className={`toast-notification${justCheckedOut ? ' toast-success' : ' toast-error'}`}>
+          {justCheckedOut && (
+            <>
+              <span className="toast-icon">{Icon.check(26, 'white')}</span>
+              <div>
+                <strong>{t('user.bannerTitle', { title: justCheckedOut.title })}</strong>
+                <div>{t('user.bannerSub')}</div>
+              </div>
+            </>
+          )}
+          {checkoutError && t(checkoutError, { librarian: LIBRARIAN_NAME })}
+          {authError && authError}
+        </div>
+      )}
+
+      {/* Backdrop dims the screen when drawer is open */}
+      <div
+        className={`account-drawer-backdrop${drawerOpen ? ' is-open' : ''}`}
+        onClick={handleDismissDrawer}
+      />
+
+      {/* The green drawer — bar at the top (88 px visible when closed),
+           content below it (slides below viewport when closed) */}
+      <div className={`account-footer${drawerOpen ? ' is-open' : ''}`}>
+
+        {/* ── Always-visible 88px bar ─────────────────────────── */}
+        <div className="account-footer-bar">
+          {/* Auto-logout progress strip at the very top of the bar */}
+          {session && (
+            <div className="account-footer-progress">
+              <div className="account-footer-progress-fill" style={{width:`${pct*100}%`}}/>
+            </div>
+          )}
+
+          {session ? (
+            // ── Signed-in bar ─────────────────────────────────────
+            <>
+              <div className="account-footer-user">
+                <Avatar name={session.student.fullName} size={44}/>
+                <div className="account-footer-user-text">
+                  <strong>{session.student.fullName}</strong>
+                  <span>{session.student.grade}{session.student.class && ` · ${session.student.class}`}</span>
+                </div>
+              </div>
+              <div className="account-footer-spacer"/>
+              <button
+                className="account-footer-toggle is-icon"
+                onClick={e => { e.stopPropagation(); setDrawerOpen(d => !d); bump(); }}
+                aria-label={drawerOpen ? 'Close drawer' : 'Open drawer'}
+              >
+                {Icon.chevron(drawerOpen ? 'down' : 'up', 22, 'white')}
+              </button>
+              <div className="account-footer-countdown" onClick={e => e.stopPropagation()}>
+                {Icon.clock(18,'rgba(255,255,255,0.7)')}
+                <span>{t('user.signingOutPrefix')} <b>{secsLeft}s</b></span>
+              </div>
+              <div className="account-footer-signout" onClick={e => e.stopPropagation()}>
+                <button
+                  className="signout-btn signout-btn-sm"
+                  onClick={handleSignOut}
+                >
+                  {t('user.allDone')}
+                </button>
+              </div>
+            </>
+          ) : (
+            // ── Signed-out — "My checkouts" toggle ───────────────
+            <>
+              <div className="account-footer-spacer"/>
+              <button
+                className="account-footer-toggle"
+                onClick={drawerOpen ? handleDismissDrawer : handleLoginClick}
+              >
+                {Icon.user(22,'white')} {t('footer.myCheckouts')}
+              </button>
+              <div className="account-footer-spacer"/>
+            </>
+          )}
+        </div>
+
+        {/* ── Expandable content area (below bar, hidden when closed) ── */}
+        <div className="account-footer-content">
+          {session ? (
+            // ── Logged-in: account view ────────────────────────
+            <>
+              {(() => {
+                const displayCount = checkoutItems.length + (checkoutLoading && pendingCheckoutBookId ? 1 : 0);
+                return (
+                  <>
+                    <div className="login-step-header login-step-header-centered drawer-panel">
+                      <div className="login-step-title">
+                        {displayCount === 0 ? t('user.zeroBooks') : displayCount === 1 ? t('user.oneBook') : t('user.manyBooks',{n:displayCount})}
+                      </div>
+                    </div>
+
+                    {(checkoutItems.length > 0 || (checkoutLoading && pendingCheckoutBookId)) && (
+                      <div className="mini-checkout-list drawer-panel">
+                        {checkoutLoading && pendingCheckoutBookId && (() => {
+                          const pb = books.find(b => b.id === pendingCheckoutBookId);
+                          if (!pb) return null;
+                          return (
+                            <div className="mini-checkout-card">
+                              <BookCover book={pb} size="xs"/>
+                              <div className="mini-checkout-meta">
+                                <div className="mini-checkout-title">{pb.title}</div>
+                                <div className="mini-checkout-sub">{pb.author}</div>
+                                <div className="mini-checkout-days">
+                                  {Icon.clock(14,'#98A294')}<span>{t('user.outToday')}</span>
+                                </div>
+                              </div>
+                              <button className="mini-checkin-btn" disabled>
+                                <div className="loading-spinner loading-spinner-sm"/>
+                                {t('book.checkout')}…
+                              </button>
+                            </div>
+                          );
+                        })()}
+                        {checkoutItems.map(co => {
+                          const days    = daysAgo(co.checkoutDate);
+                          const whenKey = days===0?'user.outToday':days===1?'user.outOneDay':'user.outDays';
+                          const isRet   = returning === co.checkoutId;
+                          return (
+                            <div key={co.checkoutId} className="mini-checkout-card">
+                              <BookCover book={co.book} size="xs"/>
+                              <div className="mini-checkout-meta">
+                                <div className="mini-checkout-title">{co.book.title}</div>
+                                <div className="mini-checkout-sub">{co.book.author}</div>
+                                <div className="mini-checkout-days">
+                                  {Icon.clock(14,'#98A294')}<span>{t(whenKey,{n:days})}</span>
+                                </div>
+                              </div>
+                              <button
+                                className="mini-checkin-btn"
+                                disabled={isRet}
+                                onClick={() => handleMiniReturn(co.checkoutId)}
+                              >
+                                {isRet
+                                  ? <><div className="loading-spinner loading-spinner-sm"/>{t('user.returning')}</>
+                                  : <>{Icon.return(18)} {t('user.return')}</>
+                                }
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </>
+          ) : (
+            // ── Login views ────────────────────────────────────
+            // Which view shows is derived from selection state.
+            loginLoading ? (
+              <div className="footer-loading">
+                <div className="loading-spinner loading-spinner-lg"/>
+                <div className="footer-loading-text">{t('footer.loadingCheckouts')}</div>
+              </div>
+            ) : (
+            <>
+              {!selectedGrade && (
+                <div className="drawer-panel">
+                  <div className="drawer-step-head">
+                    <div className="login-step-title">{t('footer.selectGrade')}</div>
+                  </div>
+                  <div className="grade-grid">
+                    {grades.map(g => (
+                      <button key={g.id} className="grade-btn" onClick={() => handleGradePick(g)}>
+                        <span className="grade-btn-label">{g.label}</span>
+                        <span className="grade-btn-name">{g.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedGrade && !selectedLine && (
+                <div className="drawer-panel">
+                  <div className="drawer-step-head">
+                    <div className="login-step-title">{t('footer.selectLine')}</div>
+                    <div className="login-step-sub">{selectedGrade?.name}</div>
+                  </div>
+                  <div className="line-grid">
+                    {classLines.map(line => (
+                      <button key={line} className="line-btn" onClick={() => handleLinePick(line)}>
+                        {line}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedGrade && selectedLine && !pendingStudent && (
+                <div className="drawer-panel">
+                  <div className="drawer-step-head">
+                    <div className="login-step-title">{t('footer.selectStudent')}</div>
+                    <div className="login-step-sub">{selectedGrade?.label} {selectedLine}</div>
+                  </div>
+                  {fetchingStudents ? (
+                    <div className="drawer-loading">
+                      <div className="loading-spinner"/>
+                      <span>{t('footer.loadingStudents')}</span>
+                    </div>
+                  ) : filteredStudents.length === 0 ? (
+                    <div className="empty-state empty-state-sm">
+                      <div className="empty-state-icon">{Icon.user(44,'var(--ink-mute)')}</div>
+                      <div className="empty-state-title">{t('footer.noStudents')}</div>
+                    </div>
+                  ) : (
+                    <div className="student-scroll">
+                      {filteredStudents.map(s => (
+                        <button key={s.id} className="student-mini-card" onClick={() => handleStudentPick(s)}>
+                          <Avatar name={s.fullName} size={52}/>
+                          <div className="student-mini-name">{s.fullName}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {pendingStudent && (
+                // ── Emoji auth on green surface ─────────────────
+                <div className="drawer-auth">
+                  <div className="drawer-auth-head">
+                    <div className="auth-hi">{t('auth.hi',{name:pendingStudent.fullName.split(' ')[0]})}</div>
+                    <div className="auth-prompt">{t('auth.promptView')}</div>
+                  </div>
+
+                  <div className={`emoji-slots${shake?' is-wrong':''}`}>
+                    {[0,1,2].map(i => (
+                      <div key={i} className={`emoji-slot${entered[i]?' is-filled':''}${shake?' is-wrong':''}`}>
+                        {entered[i] || <span className="slot-num">{i+1}</span>}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="auth-actions">
+                    <button
+                      className="ghost-btn"
+                      onClick={() => { setEntered([]); setAuthError(''); }}
+                      disabled={authLoading || !entered.length}
+                    >
+                      {authLoading
+                        ? <><div className="loading-spinner loading-spinner-sm"/>{t('auth.verifying')}</>
+                        : <>{Icon.x(16)}{t('auth.clear')}</>
+                      }
+                    </button>
+                  </div>
+
+                  <div className="emoji-grid" style={{gridTemplateColumns:`repeat(${EMOJI_COLS},1fr)`,aspectRatio:`${EMOJI_COLS}/${EMOJI_ROWS}`,width:'100%'}}>
+                    {authGrid.map((e,i) => (
+                      <button key={i} className="emoji-btn" onClick={() => tryAuthEntry(e)} disabled={authLoading||entered.length>=3}>
+                        <span style={{fontSize:EMOJI_COLS>=8?36:50}}>{e}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+            )
+          )}
+        </div>
+
+      </div>
+    </>
+  );
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+function App() {
+  const [lang,     setLang]    = React.useState(DEFAULT_LANG);
+  const t      = React.useMemo(() => makeT(lang), [lang]);
+  const locale = LANG_TO_LOCALE[lang] || 'en-US';
+
+  const [loadState, setLoadState] = React.useState('loading'); // 'loading' | 'error' | 'ready'
+  const [books,     setBooks]     = React.useState([]);
+  const [students,  setStudents]  = React.useState([]);
+  const [route,     setRoute]     = React.useState({ name:'home' });
+  const [session,   setSession]   = React.useState(null);
+  const [pendingCheckoutBookId, setPendingCheckoutBookId] = React.useState(null);
+  const [time,      setTime]      = React.useState(fmtTime(new Date(), locale));
+
+  React.useEffect(() => {
+    setTime(fmtTime(new Date(), locale));
+    const id = setInterval(()=>setTime(fmtTime(new Date(), locale)), 30000);
+    return ()=>clearInterval(id);
+  }, [locale]);
+
+  // ── Catalog load (IndexedDB → GAS) ────────────────────────────────────────
+  const loadCatalog = React.useCallback(async () => {
+    setLoadState('loading');
+
+    try {
+      const [cachedBooks, cachedStudents] = await Promise.all([
+        idbGet('books').catch(()=>null),
+        idbGet('students').catch(()=>null),
+      ]);
+      if (cachedBooks    && (Date.now()-cachedBooks.ts)    < CATALOG_TTL_MS &&
+          cachedStudents && (Date.now()-cachedStudents.ts) < CATALOG_TTL_MS) {
+        setBooks(cachedBooks.value);
+        setStudents(cachedStudents.value);
+        setLoadState('ready');
+        return;
+      }
+    } catch(_) {}
+
+    try {
+      const [bData, sData] = await Promise.all([
+        gasCall('getCatalog'),
+        gasCall('getStudents'),
+      ]);
+      if (bData.error) throw new Error(bData.error);
+      if (sData.error) throw new Error(sData.error);
+      const b = bData.books    || [];
+      const s = sData.students || [];
+      setBooks(b);
+      setStudents(s);
+      setLoadState('ready');
+      await Promise.all([
+        idbPut('books',    b).catch(()=>{}),
+        idbPut('students', s).catch(()=>{}),
+      ]);
+    } catch(e) {
+      console.error('Catalog load failed:', e);
+      setLoadState('error');
+    }
+  }, []);
+
+  React.useEffect(() => { loadCatalog(); }, [loadCatalog]);
+
+  // ── Navigation helpers ────────────────────────────────────────────────────
+  const navigateHome = React.useCallback(()=>{ setRoute({name:'home'}); }, []);
+  const signOut      = React.useCallback(()=>{ setRoute({name:'home'}); setSession(null); }, []);
+  const goBook = React.useCallback((bookId)=>setRoute({name:'book', bookId}), []);
+
+  // ── Footer login — auth completed inside the green drawer ──────────────
+  const handleLoginSuccess = React.useCallback((student, checkouts) => {
+    setSession({ student, checkouts });
+    // No route change — stay on whatever screen the student was viewing
+  }, []);
+
+  // ── Check-in (return) ─────────────────────────────────────────────────────
+  const handleCheckin = React.useCallback(async (checkoutId) => {
+    const result = await gasCall('checkinBook', checkoutId);
+    if (result.success) {
+      setSession(prev => ({ ...prev, checkouts: prev.checkouts.filter(c=>c.checkoutId!==checkoutId) }));
+    }
+  }, []);
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  let screen = null;
+  if (loadState === 'loading' || loadState === 'error') {
+    screen = <LoadingScreen error={loadState==='error'} onRetry={loadCatalog}/>;
+  } else if (route.name === 'home') {
+    screen = (
+      <HomeScreen
+        books={books}
+        onPickBook={goBook}
+        time={time} onHome={navigateHome}
+      />
+    );
+  } else if (route.name === 'book') {
+    const book = books.find(b=>b.id===route.bookId);
+    screen = (
+      <BookDetailScreen
+        book={book}
+        onBack={navigateHome}
+        onCheckout={() => setPendingCheckoutBookId(route.bookId)}
+        checkoutPending={pendingCheckoutBookId === route.bookId}
+        time={time} onHome={navigateHome}
+      />
+    );
+  }
+
+  return (
+    <I18nCtx.Provider value={{ t, locale, lang, setLang }}>
+      {/* kiosk-root has no key so AccountFooter is never unmounted on route changes */}
+      <div className="kiosk-root">
+        {/* kiosk-screen is keyed — remounts on route change to trigger screen-in animation */}
+        <div className="kiosk-screen" key={route.name+(route.bookId||'')+(route.user?.id||'')}>
+          {screen}
+        </div>
+        <AccountFooter
+          session={session}
+          grades={GRADES}
+          classLines={CLASS_LINES}
+          onLoginSuccess={handleLoginSuccess}
+          onSignOut={signOut}
+          onCheckin={handleCheckin}
+          books={books}
+          pendingCheckoutBookId={pendingCheckoutBookId}
+          onClearPendingCheckout={() => setPendingCheckoutBookId(null)}
+        />
+      </div>
+    </I18nCtx.Provider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+
+})();
+</script>
